@@ -1,4 +1,3 @@
 /target
-/tests/data/*mmbd
 /tests/data/*.polarized.vcf.gz
 /tests/data/*.txt
