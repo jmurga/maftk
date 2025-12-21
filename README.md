@@ -14,7 +14,9 @@ Subcommands:
   - `maftk binary <in.maf.gz>`: indexes and serializes the alignment blocks using [hgindex](https://github.com/vsbuffalo/hgindex).
   - `maftk query chr22 10960739 10960750`: queries the binary alignment blocks using fast hierarchical indexing.
   - `maftk stats --species 'hg38,panTro4' refgene_chr22.bed --output results.tsv`: calculate alignment statistics within regions.
+  - `maftk polarize -d <maf.mmbd> -s <reference.vcf.gz> sister,outgroup1,outgroup2 -m kimura`
 
+maftk stats --species 'hg38,panTro4' refgene_chr22.bed --output results.tsv: calculate alignment statistics within regions.
 ## Installation
 
 For now, this isn't on [crates.io](http://crates.io). So, use:
