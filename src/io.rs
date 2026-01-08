@@ -1,5 +1,5 @@
 /// io.rs
-use flate2::read::GzDecoder;
+use flate2::read::{MultiGzDecoder};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -109,7 +109,7 @@ pub fn get_reader(filepath: &Path) -> io::Result<Box<dyn BufRead>> {
     let file = File::open(filepath)?;
 
     if is_gzipped(filepath)? {
-        Ok(Box::new(BufReader::new(GzDecoder::new(file))))
+        Ok(Box::new(BufReader::new(MultiGzDecoder::new(file))))
     } else {
         Ok(Box::new(BufReader::new(file)))
     }
@@ -335,7 +335,7 @@ impl InputStream {
     pub fn buffered_reader(&self) -> Result<BufReader<Box<dyn Read>>, IoError> {
         let file = File::open(&self.filepath)?;
         let reader: Box<dyn Read> = if self.is_gzipped()? {
-            Box::new(GzDecoder::new(file))
+            Box::new(MultiGzDecoder::new(file))
         } else {
             Box::new(file)
         };
@@ -352,7 +352,7 @@ impl InputStream {
     pub fn reader(&self) -> Result<Box<dyn Read>, IoError> {
         let file = File::open(&self.filepath)?;
         let reader: Box<dyn Read> = if self.is_gzipped()? {
-            Box::new(GzDecoder::new(file))
+            Box::new(MultiGzDecoder::new(file))
         } else {
             Box::new(file)
         };

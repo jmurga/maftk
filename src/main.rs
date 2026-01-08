@@ -3,9 +3,9 @@ use clap::Parser;
 use hgindex::BinningIndex;
 use maftk::binary::{
     calc_block_statistics, convert_to_binary, convert_to_binary_glob, print_alignments,
-    print_block_statistics, query_alignments,query_alignments_gapless, query_snp_index
+    print_block_statistics, query_snp_index,stats_command_range, stats_command_ranges,query_alignments_with_store,Intersect
 };
-use maftk::binary::{stats_command_range, stats_command_ranges,BlockCache,MafBlock,SpeciesDictionary};
+use maftk::binary::{BlockCache,MafBlock,SpeciesDictionary,ChromDictionary,StoreMetadata};
 use maftk::io::{MafReader, InputStream,OutputStream};
 use maftk::polarize::{fit_substitution_model,fit_usfs_minor_count,posterior_ancestral_per_site,parsimony_ancestral,base_to_index,base_to_states,base_to_counts,Base,PolarizationMethod,ConfigKey,CollectedData,ConfigRow,PosKey,
 };
@@ -17,7 +17,7 @@ use std::fs::create_dir_all;
 use std::fs::{File,OpenOptions};
 use std::io::{Read, Write, BufWriter};
 use std::path::{Path, PathBuf};
-use tracing::{info,warn,error};
+use tracing::{info,warn};
 
 use csv::ReaderBuilder;
 
@@ -85,22 +85,23 @@ enum Commands {
     /// Get alignments at a specific position or region, and either write to a directory (one FASTA
     /// file per alignment) or print alignments.
     Query {
-        /// Single genomic region in format chr:start-end (1-based coordinates)
+        /// Genomic region in format chr:start-end (1-based coordinates)
         #[arg(
             value_name = "chr17:7661779-7687538",
-            required_unless_present_any = ["snps"],
-            conflicts_with_all = ["snps"]
+            required_unless_present_any = ["regions"],
+            conflicts_with_all = ["regions"]
         )]
         region: Option<String>,
 
         /// Input BED file for batch region queries
         #[arg(
             long,
+            short='r',
             value_name = "regions.bed",
             required_unless_present_any = ["region"],
             conflicts_with_all = ["region"]
         )]
-        snps: Option<PathBuf>,
+        regions: Option<PathBuf>,
 
         /// Directory containing binary MAF files
         #[arg(short, long, default_value = "maf.mmdb")]
@@ -117,16 +118,22 @@ enum Commands {
 
         /// Only consider intersecting region only (i.e. inner join,
         /// rather than the default right outer join).
-        #[arg(short, long, conflicts_with_all = ["intersect"])]
+        #[arg(
+            long,
+            value_enum,
+        )]
+        trimming: Option<Intersect>,
+
+        /*#[arg(short, long, conflicts_with_all = ["intersect"])]
         intersect_only: bool,
 
         /// Only consider intersecting region only
         #[arg(short, long, conflicts_with_all = ["intersect_only"])]
-        intersect: bool,
+        intersect: bool,*/
 
         /// Output TSV file
-        #[arg(short, long, value_name = "snps.tsv.gz", default_value_os = "snps.tsv.gz", conflicts_with_all = ["intersect_only"])]
-        output: Option<PathBuf>,
+        /*#[arg(short, long, value_name = "region.tsv.gz", default_value_os = "region.tsv.gz")]
+        output: Option<PathBuf>,*/
 
         /// Output (if --output-dir set) or print statistics of alignments only
         /// (not actual alignments).
@@ -156,6 +163,7 @@ enum Commands {
         /// Input BED file contaning SNPs coordinates to polarize
         #[arg(
             long,
+            short='r',
             value_name = "snps.bed",
             required_unless_present_any = ["region"],
             conflicts_with_all = ["region"]
@@ -429,27 +437,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Query {
             region,
-            snps,
+            regions,
             data_dir,
             output_dir,
             no_color,
-            intersect_only,
-            intersect,
-            output,
+            trimming,
+            //intersect_only,
+            //intersect,
+            //output,
             stats,
             all_pairwise,
         } => {
+
+
+            // Get the overlapping alignment blocks
+            let mut store = GenomicDataStore::<MafBlock>::open(&data_dir, None)?;
+
+            /*let species_dict: SpeciesDictionary = store
+                .metadata()
+                .expect("Invalid metadata.");*/
+            let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+            let species_dict:SpeciesDictionary = stored_meta.species;
+
+            let num_species = species_dict.len();
+
+            let mut species_names: Vec<String> = vec![String::new();num_species];
+            for idx in 0..num_species {
+                species_names[idx] = species_dict.get_species(idx as u32).unwrap_or("unknown").to_owned();
+            }
+            println!("{:?}",species_names);
+
 
             if let Some(region_str) = region {
                 // Handle single range case
                 let (chromosome, start, end) = parse_range(&region_str)?;
 
-                let (blocks, species_dict) = if intersect_only{
+                /*let (blocks, species_dict) = if intersect_only{
                     query_alignments(&data_dir, chromosome, start, end, intersect_only)?
-                } else if intersect{query_alignments_gapless(&data_dir, chromosome, start, end, intersect)?
+                } else if intersect{
+                    query_alignments_gapless(&data_dir, chromosome, start, end, intersect)?
                 } else{
                     query_alignments(&data_dir, chromosome, start, end, intersect_only)?
-                };
+                };*/
+
+                let blocks = query_alignments_with_store(&mut store, &chromosome, start, end, trimming.unwrap_or(Intersect::None))?;
 
                 if stats {
                     for (i, block) in blocks.iter().enumerate() {
@@ -493,7 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     //We print to screen rather than write to FASTA directory.
                     print_alignments(blocks, &species_dict, !no_color);
                 }
-            } else if let Some(ranges_path) = snps {
+            } else if let Some(ranges_path) = regions {
 
                 let input_stream = InputStream::new(&ranges_path);
                 let stream = input_stream.reader()?;
@@ -505,131 +536,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .has_headers(false)
                     .from_reader(boxed_reader);
 
-                // Get the overlapping alignment blocks
-                let mut store = GenomicDataStore::<MafBlock>::open(&data_dir, None)?;
+                //let output_path = output.expect("FATAL: Output path is required but was not provided.");
+                //let mut out = OutputStream::new(Some(&output_path)).writer()?;
 
-                let species_dict: SpeciesDictionary = store
-                    .metadata()
-                    .expect("Invalid metadata.");
-                let num_species = species_dict.len();
-
-                println!("{}",num_species);
-
-                let mut species_names: Vec<String> = vec![String::new();num_species];
-                for idx in 0..num_species {
-                    species_names[idx] = species_dict.get_species(idx as u32).unwrap_or("unknown").to_owned();
-                }
-                println!("{:?}",species_names);
-
-                let output_path = output.expect("FATAL: Output path is required but was not provided.");
-                let mut out = OutputStream::new(Some(&output_path)).writer()?;
-
-                let num_species = species_dict.len() as usize;
-
-                // Get species column names
-                /*let species_col_names: Vec<String> = (0..num_species)
-                    .map(|sp_idx| {
-                        species_dict.get_species(sp_idx as u32)
-                            .unwrap_or("unknown")
-                            .to_string()
-                    })
-                    .collect();*/
-
-
-                // Initialize base column vectors
-                // We use a Vec of Vecs, the outer Vec corresponds to the species index
-                //let bases_col_data: Vec<Vec<String>> =
-                    //(0..num_species).map(|_| Vec::new()).collect();
-
-                // write header
-                write!(out, "ref_contig\tref_pos")?;
-                for sp_idx in 0..species_dict.len() {
-                    let name = species_dict.get_species(sp_idx as u32).unwrap_or("unknown");
-                    write!(out, "\t{}", name)?;
-                }
-                writeln!(out)?;
-
-                let mut block_cache = BlockCache::new(1);
+                //let num_species = species_dict.len() as usize;
+                //let mut block_cache = BlockCache::new(1000);
 
                 // iterate SNPs
+
+                /*Need to refactor to query aligments without reopening the mmbd file*/
                 for result in reader.records() {
                     let record = result?;
-                    let chrom = record.get(0).ok_or("Missing chromosome")?;
+                    //println!("{:?}", record);
+                    let chromosome = record.get(0).ok_or("Missing chromosome")?;
                     let start: u32 = record.get(1).ok_or("Missing start coordinate")?.parse()?;
                     let end:   u32 = record.get(2).ok_or("Missing end coordinate")?.parse()?;
 
-                    let blocks: &[MafBlock] = store.get_overlapping(chrom, start, end)?;
+                    //let blocks: &[MafBlock] = store.get_overlapping(&chrom, start, end)?;
+                    //let blocks_raw: &[MafBlock] = store.get_overlapping(chromosome, start, end)?;
 
+                    let blocks = query_alignments_with_store(&mut store, &chromosome, start, end, trimming.unwrap_or(Intersect::None))?;            
+                    //print_alignments(blocks, &species_dict, !no_color);
+                
+                    if stats {
+                        for (i, block) in blocks.iter().enumerate() {
+                            let focal_species = if all_pairwise {
+                                None
+                            } else {
+                                // the first sequence in the block is always the reference
+                                let idx = block.sequence_metadata[0].species_idx;
+                                Some(species_dict.get_species(idx).unwrap())
+                            };
 
-                    if blocks.is_empty() {
-                        continue;
+                            if let Some(stats) = block.calc_stats(Some(start), Some(end), None, None) {
+                                let mut df = calc_block_statistics(&stats, &species_dict, focal_species)?;
+                                if let Some(dir) = output_dir.as_ref() {
+                                    create_dir_all(dir)?;
+                                    let filepath = format!("block_{}.tsv.gz", i);
+                                    let path = dir.join(&filepath);
+                                    let writer = OutputStream::builder()
+                                        .filepath(Some(path))
+                                        .compression_level(None)
+                                        .build();
+                                    CsvWriter::new(writer.writer()?)
+                                        .include_header(true)
+                                        .with_separator(b'\t')
+                                        .finish(&mut df)?;
+                                } else {
+                                    print_block_statistics(&df, i);
+                                }
+                            } else {
+                                warn!("Block {} didn't have statistics", i);
+                            }
+                        }
+                    } else if let Some(dir) = output_dir.as_ref() {
+                        create_dir_all(&dir)?;
+                        for (i, block) in blocks.iter().enumerate() {
+                            let filepath = format!("block_{}.fa.gz", i);
+                            let path = dir.join(&filepath);
+                            block.write_fasta(Some(&path), &species_dict, chromosome)?;
+                        }
+                    } else {
+                        //We print to screen rather than write to FASTA directory.
+                        print_alignments(blocks, &species_dict, !no_color);
                     }
-
-                    // Assuming a SNP will not match more than 1 block
-                    let block: &MafBlock = blocks.first().expect("expected at least one block");
-
-                    // map genomic pos to alignment column
-                    let col_idx = match query_snp_index(&block, &mut block_cache, start) {
-                        Ok(res) => res,
-                        Err(_) => continue, // fall back or log
-                    };
-
-
-                    let sequences = block_cache.get_or_insert(block)?;
-
-                    // Bases for all species in block order
-                    // One base per species for this SNP row, default "N"
-                    let mut row_bases = vec!["N".to_string(); num_species];
-                    // Fill in the species that actually appear in this block
-                    for (meta, seq) in block.sequence_metadata.iter().zip(sequences.iter()) {
-                        let idx  = meta.species_idx as usize;
-
-                        let base = seq.chars().nth(col_idx).unwrap_or('N');
-                        row_bases[idx] = base.to_string();
-                    }
-
-
-                    // ref contigs and pos values
-                    /*ref_contig_col.push(chrom.to_string());
-                    ref_pos_col.push(start);
-                    // iter bases to each specie vector
-                    for (idx, base_char) in row_bases.into_iter().enumerate() {
-                        // base_char is a char, convert to String for the Polars Series
-                        bases_col_data[idx].push(base_char.to_string());
-                    }*/
-                    // inside SNP loop, after you've built row_bases:
-                    write!(out, "{}\t{}", chrom, start)?;
-                    for base in &row_bases {
-                        write!(out, "\t{}", base)?;
-                    }
-                    writeln!(out)?;
-                    // println!("{} {} {:?}",chrom, start,row_bases);
                 }
-
-                // Fix columns
-                /*let mut all_series: Vec<Column> = Vec::with_capacity(2 + num_species);
-
-                // Vector as columns
-                all_series.push(Column::new("ref_contig".into(), ref_contig_col));
-                all_series.push(Column::new("ref_pos".into(), ref_pos_col));
-
-                // species bases columns
-                for (col_name, data_vec) in species_col_names.into_iter().zip(bases_col_data.into_iter()) {
-                    all_series.push(Column::new((&col_name).into(), data_vec));
-                }
-
-                // Create and return the DataFrame
-                let mut df = DataFrame::new(all_series)?;
-
-                let file = File::create(&output_path)?;
-                let buf = BufWriter::new(file);
-                let mut writer = CsvWriter::new(buf);
-
-                writer
-                    .include_header(true)
-                    .finish(&mut df)?;
-
-                println!("{:?}", df);*/
             }
 
         }
@@ -696,7 +667,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     info!("Running {:?} polarization. Polarized alleles will be written at {:?}", m, &vcf_out);
                 }
                 None => {
-                    error!("No polarization method selected");
+                    warn!("No polarization method selected using {:?} two-parameter fit by default", PolarizationMethod::Kimura);
                 }
             }
 
@@ -710,9 +681,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Get the overlapping alignment blocks
             let mut store = GenomicDataStore::<MafBlock>::open(&data_dir, None)?;
 
-            let species_dict: SpeciesDictionary = store
+            /*let species_dict: SpeciesDictionary = store
                 .metadata()
-                .expect("Invalid metadata.");
+                .expect("Invalid metadata.");*/
+            let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+            let species_dict:SpeciesDictionary = stored_meta.species;
+            let chrom_dict:ChromDictionary   = stored_meta.chroms;
+
             let num_species = species_dict.len();
 
             let mut species_names: Vec<String> = vec![String::new();num_species];
@@ -720,16 +695,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 species_names[idx] = species_dict.get_species(idx as u32).unwrap_or("unknown").to_owned();
             }
 
-
             // write tsv
-            /*let output_path = output.expect("FATAL: Output path is required but was not provided.");
+            //let output_path = output.expect("FATAL: Output path is required but was not provided.");
+            //let mut out = OutputStream::new(Some(&output_path)).writer()?;
+
+            let output_path: PathBuf = vcf
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(format!("{}_positions.tsv.gz", species_names[0]));
+
             let mut out = OutputStream::new(Some(&output_path)).writer()?;
+
             write!(out, "ref_contig\tref_pos")?;
             for sp_idx in 0..species_dict.len() {
                 let name = species_dict.get_species(sp_idx as u32).unwrap_or("unknown");
                 write!(out, "\t{}", name)?;
             }
-            writeln!(out)?;*/
+            writeln!(out)?;
 
             // Cache 1 query to avoid decompress multiple time same block
             let mut block_cache = BlockCache::new(1);
@@ -870,17 +852,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let sequences = block_cache.get_or_insert(block)?;
 
+
                 // Bases for all species in block order
                 // One base per species for this SNP row, default "N"
                 let mut row_bases = vec!["N".to_string(); num_species];
+                let mut row_chrom: Vec<&str> = vec![""; num_species]; // or "N"
+                let mut row_pos: Vec<i32> = vec![-1; num_species];     // match coord_vector type
+                let mut row_strand: Vec<bool> = vec![false; num_species];
 
-                // Fill in the species that actually appear in this block
                 for (meta, seq) in block.sequence_metadata.iter().zip(sequences.iter()) {
-                    // println!("{:?}", meta);
-                    let idx  = meta.species_idx as usize;
-                    let base = seq.chars().nth(col_idx).unwrap_or('N');
+                    let pos_vec = coord_vector_from_alignment(seq, meta.start, meta.size);
+                    let idx = meta.species_idx as usize;
+
+                    let base = seq.as_bytes().get(col_idx).copied().unwrap_or(b'N') as char;
                     row_bases[idx] = base.to_string();
+
+                    row_chrom[idx] = chrom_dict.get_species(meta.chrom_idx).unwrap_or("unknown");
+                    row_pos[idx]   = pos_vec[col_idx];
+                    row_strand[idx] = meta.strand;
                 }
+
 
                 if let Some(PolarizationMethod::Parsimony) = method {
                     //Parsimony if outgroup do not have same allele continue
@@ -1003,11 +994,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 // inside SNP loop, after you've built row_bases:
-                /*write!(out, "{}\t{}", chrom, end)?;
-                for base in &row_bases {
-                    write!(out, "\t{}", base)?;
+                let n = row_bases.len();
+                write!(out, "{}\t{}", chrom, end)?;
+                for i in 0..n {
+                    write!(
+                        out,
+                        "\t{},{},{},{}",
+                        row_chrom[i],
+                        row_pos[i],
+                        row_bases[i],
+                        row_strand[i]
+                    )?;
                 }
-                writeln!(out)?;*/
+                writeln!(out)?;
 
             }
 
@@ -1304,158 +1303,32 @@ fn parse_outgroups_ordered(s: &str) -> Vec<String> {
     names
 }
 
-// fn compute_poisson_vec(k: f64, ind: usize, max_mutations: usize, n_outgroup: usize) -> Vec<Vec<f64>> {
-//     // Rows: max_mutations + 1, Columns: n_outgroup * 2
-//     let mut poiss_p = vec![vec![0.0; 2 * n_outgroup - 1]; max_mutations + 1];
 
-//     // poiss_p[0][ind] = exp(-k)
-//     poiss_p[0][ind] = (-k).exp();
+fn coord_vector_from_alignment(seq: &str, start: u32, size: u32) -> Vec<i32> {
+    let mut out: Vec<i32> = Vec::with_capacity(seq.len());
+    let mut pos: u32 = start;
+    let mut n_bases: u32 = 0;
 
-//     for i in 1..=max_mutations {
-//         poiss_p[i][ind] = poiss_p[i - 1][ind] * k / (i as f64);
-//     }
-
-//     return poiss_p
-// }
-
-// fn set_up_random_starting_values(n_branch:usize,n_outgroup:usize) -> (Vec<f64>, f64, Vec<f64>){
-
-//     // Init values for JC, Kimura and R6 models
-//     let mut k_est:Vec<f64> = vec![0.0;n_branch];
-//     for val in k_est.iter_mut() {
-//         *val = rand::rng().gen::<f64>() * 0.2
-//     }
-
-//     let kappa:f64 = rand::rng().gen::<f64>() * 10.0;
-
-//     let mut r6_param = vec![0.0; 6];
-//     let mut sum: f64 = 0.0;
-//     for val in r6_param.iter_mut() {
-//         *val = rand::rng().gen::<f64>();
-//         sum += *val;
-//     }
-
-//     r6_param.iter_mut().take(6).for_each(|v| *v /= sum);
-
-//     return(k_est, kappa, r6_param)
-// }
-
-//     // for (j = 1; j <= 100; j++) {
-//     //   maxlogl = dolik_wrt_k_kappa_rate6_gsl(k_est, kappa, n_branch, r6_parm);
-//     //   random_start_ml[i - 1] = maxlogl;
-//     //   if (verbose) printf("maxlogl %lf\n", maxlogl);
-//     //   if (j != 1) {
-//     //     diff_log_l = maxlogl - prev_log_l;
-//     //     //          printf("diff_log_l %lf\n", diff_log_l); monitorinput();
-//     //     prev_log_l = maxlogl;
-//     //     if (diff_log_l < 0.01) {
-//     //       if (verbose) printf("diff_log_l %lf prev_log_l %lf maxlogl %lf - breaking\n",
-//     //         diff_log_l, prev_log_l, maxlogl);
-//     //       //               monitorinput();
-//     //       random_start_ml[i - 1] = maxlogl;
-//     //       break;
-//     //     }
-//     //   } else {
-//     //     prev_log_l = maxlogl;
-//     //   }
-//     //   //         monitorinput();
-//     // }
-
-// pub fn nll_jc_given_k(
-//     configs: &[ConfigRow],
-//     n_outgroups: usize,
-//     ks: &[f64],
-// ) -> f64 {
-//     let op = Stage1Op {
-//         configs: std::sync::Arc::new(configs.to_vec()),
-//         n_outgroups,
-//         method: PolarizationMethod::JC,
-//         k_max: 1e-5, k_max: 10.0,
-//         kappa_min: 1e-3, kappa_max: 1e3,
-//     };
-
-//     let cache = op.build_cache(ks, None);
-//     let ln2 = 2.0f64.ln();
-
-//     let mut nll = 0.0;
-//     for v in op.configs.iter() {
-//         if v.outgroups.len() != n_outgroups { continue; }
-//         let lp_major = op.log_p_config(v.major, &v.outgroups, &cache);
-//         let lp_minor = op.log_p_config(v.minor, &v.outgroups, &cache);
-//         let lp_site = Stage1Op::logsumexp2(lp_major, lp_minor) - ln2;
-
-//         if !lp_site.is_finite() { return 1e300; }
-//         nll -= (v.multiplicity as f64) * lp_site;
-//     }
-//     nll
-// }
-/*
-fn nll_jc_given_k(configs: &[ConfigRow], n_outgroups: usize, ks: &[f64]) -> f64 {
-    let op = Stage1Op {
-        configs: std::sync::Arc::new(configs.to_vec()),
-        n_outgroups,
-        method: PolarizationMethod::JC,
-        kappa_min: 1e-3,
-        kappa_max: 1e3,
-        k_max: 1e-4,
-        k_max: 10.0,
-    };
-    let cache = op.build_cache(ks, None);
-
-    let ln2 = 2.0f64.ln();
-    let mut nll = 0.0f64;
-
-    for v in op.configs.iter() {
-        if v.outgroups.len() != n_outgroups { continue; }
-        let lp_major = op.log_p_config_c_style(v.major, &v.outgroups, &cache);
-        let lp_minor = op.log_p_config_c_style(v.minor, &v.outgroups, &cache);
-        let lp_site  = Stage1Op::logsumexp2(lp_major, lp_minor) - ln2;
-        nll -= (v.multiplicity as f64) * lp_site;
-    }
-    nll
-}
-
-// Heap's algorithm for permutations
-fn permute_heap(a: &mut [usize], n: usize, out: &mut Vec<Vec<usize>>) {
-    if n == 1 {
-        out.push(a.to_vec());
-        return;
-    }
-    for i in 0..n {
-        permute_heap(a, n - 1, out);
-        if n % 2 == 0 {
-            a.swap(i, n - 1);
+    for ch in seq.chars() {
+        if ch == '-' {
+            out.push(-1);
         } else {
-            a.swap(0, n - 1);
+            out.push(pos as i32);
+            pos += 1;
+            n_bases += 1;
         }
     }
+
+    // Optional sanity check: ungapped bases should match `size`
+    assert!(
+        n_bases == size,
+        "Expected {} ungapped bases, saw {}",
+        size,
+        n_bases
+    );
+
+    // Optional: pos should be start + size (exclusive end)
+    assert!(pos == start + size);
+
+    out
 }
-
-fn best_k_permutation_against_rust(
-    configs: &[ConfigRow],
-    n_outgroups: usize,
-    ks_python: &[f64],
-) {
-    let mut idx = vec![0usize, 1, 2, 3, 4];
-    let mut perms = Vec::new();
-    let len = idx.len();
-    permute_heap(&mut idx, len, &mut perms);
-    //permute_heap(&mut idx, idx.len(), &mut perms);
-
-    let mut best = (f64::INFINITY, vec![0usize; 5], vec![0.0f64; 5]);
-
-    for p in perms {
-        let mut ks = vec![0.0; 5];
-        for (i, &pi) in p.iter().enumerate() {
-            ks[i] = ks_python[pi];
-        }
-        let nll = nll_jc_given_k(configs, n_outgroups, &ks);
-        if nll < best.0 {
-            best = (nll, p.clone(), ks);
-        }
-    }
-
-    eprintln!("Best permuted NLL = {}", best.0);
-    eprintln!("Permutation (RustKi <- PythonKj): {:?}", best.1);
-    eprintln!("Permuted Ks used in Rust order: {:?}", best.2);
-}*/

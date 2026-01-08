@@ -73,6 +73,16 @@ impl SpeciesDictionary {
     }
 }
 
+pub type ChromDictionary = SpeciesDictionary;
+
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoreMetadata {
+    pub species: SpeciesDictionary,
+    pub chroms: ChromDictionary,
+}
+
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CompressedText(Vec<u8>);
 
@@ -104,6 +114,7 @@ impl CompressedText {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AlignedSequence {
     pub species_idx: u32, // Index into species dictionary
+    pub chrom_idx: u32,   // Index into chrom dictionary
     pub start: u32,       // Start position in source sequence
     pub size: u32,        // Size of aligning region
     pub strand: bool,     // false for forward (+), true for reverse (-)
@@ -456,9 +467,17 @@ impl BlockCache {
     }
 }
 
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug,clap::ValueEnum)]
+pub enum Intersect {
+    None,
+    IntersectOnly,
+    Intersect,
+}
+
 fn find_gaps(text: &str) -> Vec<usize> {
     text.char_indices() // Iterate over (byte_index, char)
-        .filter(|&(_, character)| character == '-') // Filter for the hyphen character
+        .filter(|&(_, character)| character == '-')
         .map(|(index, _)| index) // Extract the byte index
         .collect()
 }
@@ -473,13 +492,13 @@ fn remove_gaps_index(text: &str, indices_to_remove: &[usize]) -> String {
         .collect()
 }
 
-fn trim_blocks_to_region(
-    blocks: Vec<MafBlock>,
+fn trim_blocks_to_region_gapless(
+    blocks: &[MafBlock],
     start: u32,
     end: u32,
 ) -> Vec<MafBlock> {
     blocks
-        .into_iter()
+        .iter()
         .filter_map(|block| {
             let ref_seq = &block.sequence_metadata[0];
             let block_start = ref_seq.start;
@@ -489,7 +508,9 @@ fn trim_blocks_to_region(
                 return None;
             }
 
-            let sequences: Vec<String> = block.get_sequences().expect("error with MafBlock.get_sequences()");
+            let sequences: Vec<String> = block
+                .get_sequences()
+                .expect("error with MafBlock.get_sequences()");
 
             let overlap_start = start.max(block_start);
             let overlap_end = end.min(block_end);
@@ -497,38 +518,89 @@ fn trim_blocks_to_region(
             let start_offset = (overlap_start - block_start) as usize;
             let length = (overlap_end - overlap_start) as usize;
 
+            let non_gap_span = sequences[0]
+                .chars()
+                .skip(start_offset)
+                .scan(0usize, |cum_ungapped, ch| {
+                    if !is_gap(ch as u8) {
+                        *cum_ungapped += 1;
+                    }
+                    if *cum_ungapped > length {
+                        None
+                    } else {
+                        Some(ch)
+                    }
+                })
+                .count();
 
-            let non_gap_span = &sequences[0]
-                            .chars()
-                            .skip(start_offset)
-                            .scan(0, |cumulative_ungapped_len, char| {
-                                if !is_gap(char as u8) {
-                                    *cumulative_ungapped_len += 1;
-                                }
-                                if *cumulative_ungapped_len > length {
-                                    None
-                                } else {
-                                    Some(char)
-                                }
-                            })
-                            .count();
-
-            println!("{}",non_gap_span);
             let gaps = find_gaps(&sequences[0][start_offset..start_offset + non_gap_span]);
-            //let n_gaps = gaps.len();
+
             let mut trimmed_sequences = Vec::new();
             for (meta, seq) in block.sequence_metadata.iter().zip(sequences.iter()) {
-                /*let trimmed_text = &seq[start_offset..start_offset + length];
-                let new_size =
-                    trimmed_text.chars().filter(|&c| !is_gap(c as u8)).count() as u32;*/
+                let slice = &seq[start_offset..start_offset + non_gap_span];
+                let trimmed_text = remove_gaps_index(slice, &gaps);
 
-                let trimmed_text = remove_gaps_index(&seq[start_offset..start_offset + non_gap_span], &gaps);
-
-                let new_size =
-                    trimmed_text.len() as u32;
+                let new_size = trimmed_text.len() as u32;
 
                 let new_meta = AlignedSequence {
                     species_idx: meta.species_idx,
+                    chrom_idx: meta.chrom_idx,
+                    start: overlap_start,
+                    size: new_size,
+                    strand: meta.strand,
+                    src_size: meta.src_size,
+                };
+
+                trimmed_sequences.push((new_meta, trimmed_text));
+            }
+
+            MafBlock::new(block.score, trimmed_sequences).ok()
+        })
+        .collect()
+}
+
+
+fn trim_blocks_to_region(
+    blocks: &[MafBlock],
+    start: u32,
+    end: u32,
+) -> Vec<MafBlock> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let ref_seq = &block.sequence_metadata[0];
+            let block_start = ref_seq.start;
+            let block_end = block_start + ref_seq.size;
+
+            // no overlap
+            if end <= block_start || start >= block_end {
+                return None;
+            }
+
+            let overlap_start = start.max(block_start);
+            let overlap_end = end.min(block_end);
+
+            // NOTE: this assumes (overlap_start - block_start) is a valid alignment offset
+            // (it is not if ref has gaps; but you asked to keep current behavior)
+            let start_offset = (overlap_start - block_start) as usize;
+            let length = (overlap_end - overlap_start) as usize;
+
+            let sequences = block
+                .get_sequences()
+                .expect("error with MafBlock.get_sequences()");
+
+            let mut trimmed_sequences = Vec::new();
+            for (meta, seq) in block.sequence_metadata.iter().zip(sequences.iter()) {
+                let trimmed_text = &seq[start_offset..start_offset + length];
+
+                let new_size = trimmed_text
+                    .chars()
+                    .filter(|&c| !is_gap(c as u8))
+                    .count() as u32;
+
+                let new_meta = AlignedSequence {
+                    species_idx: meta.species_idx,
+                    chrom_idx: meta.chrom_idx,
                     start: overlap_start,
                     size: new_size,
                     strand: meta.strand,
@@ -543,7 +615,94 @@ fn trim_blocks_to_region(
         .collect()
 }
 
-pub fn query_alignments_gapless(
+
+pub fn query_alignments_with_store(
+    store: &mut GenomicDataStore<MafBlock>,
+    chrom: &str,
+    start: u32,
+    end: u32,
+    trim: Intersect,
+) -> Result<Vec<MafBlock>, Box<dyn std::error::Error>> {
+    let total_time = Instant::now();
+
+    let raw: &[MafBlock] = store.get_overlapping(chrom, start, end)?;
+
+    let blocks = match trim {
+        Intersect::None => raw.to_vec(), // requires MafBlock: Clone
+        Intersect::IntersectOnly => trim_blocks_to_region(raw, start, end),
+        Intersect::Intersect => trim_blocks_to_region_gapless(raw, start, end),
+    };
+
+
+    let query_time = total_time.elapsed();
+
+    info!(
+        "Query elapsed {:?}, {} overlapping alignment blocks found.",
+        query_time,
+        blocks.len(),
+    );
+    info!("total *query* region length: {}", end - start + 1);
+
+    Ok(blocks)
+}
+
+
+/*fn trim_blocks_to_region(
+    blocks: &[MafBlock],
+    start: u32,
+    end: u32,
+) -> Vec<MafBlock> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let ref_seq = &block.sequence_metadata[0];
+            let block_start = ref_seq.start;
+            let block_end = block_start + ref_seq.size;
+
+            // no overlap
+            if end <= block_start || start >= block_end {
+                return None;
+            }
+
+            let overlap_start = start.max(block_start);
+            let overlap_end = end.min(block_end);
+
+            // NOTE: this assumes (overlap_start - block_start) is a valid alignment offset
+            // (it is not if ref has gaps; but you asked to keep current behavior)
+            let start_offset = (overlap_start - block_start) as usize;
+            let length = (overlap_end - overlap_start) as usize;
+
+            let sequences = block
+                .get_sequences()
+                .expect("error with MafBlock.get_sequences()");
+
+            let mut trimmed_sequences = Vec::new();
+            for (meta, seq) in block.sequence_metadata.iter().zip(sequences.iter()) {
+                let trimmed_text = &seq[start_offset..start_offset + length];
+
+                let new_size = trimmed_text
+                    .chars()
+                    .filter(|&c| !is_gap(c as u8))
+                    .count() as u32;
+
+                let new_meta = AlignedSequence {
+                    species_idx: meta.species_idx,
+                    chrom_idx: meta.chrom_idx,
+                    start: overlap_start,
+                    size: new_size,
+                    strand: meta.strand,
+                    src_size: meta.src_size,
+                };
+
+                trimmed_sequences.push((new_meta, trimmed_text.to_string()));
+            }
+
+            MafBlock::new(block.score, trimmed_sequences).ok()
+        })
+        .collect()
+}*/
+
+/*pub fn query_alignments_gapless(
     data_dir: &Path,
     chrom: &str,
     start: u32,
@@ -556,9 +715,12 @@ pub fn query_alignments_gapless(
     let query_time = total_time.elapsed();
 
     // Get the store's metadata for species names
-    let species_dict: SpeciesDictionary = store
+    /*let species_dict: SpeciesDictionary = store
         .metadata()
-        .expect("Internal error: no species metadata found.");
+        .expect("Internal error: no species metadata found.");*/
+    let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+    let species_dict = stored_meta.species;
+    //let chrom_dict   = stored_meta.chroms;
 
     let raw_blocks: Vec<MafBlock> = store.get_overlapping(chrom, start, end)?.to_vec();
 
@@ -576,8 +738,8 @@ pub fn query_alignments_gapless(
     info!("total *query* region length: {}", end - start + 1);
     Ok((blocks, species_dict.clone()))
 }
-
-pub fn query_alignments(
+*/
+/*pub fn query_alignments(
     data_dir: &Path,
     chrom: &str,
     start: u32,
@@ -590,9 +752,12 @@ pub fn query_alignments(
     let query_time = total_time.elapsed();
 
     // Get the store's metadata for species names
-    let species_dict: SpeciesDictionary = store
+    /*let species_dict: SpeciesDictionary = store
         .metadata()
-        .expect("Internal error: no species metadata found.");
+        .expect("Internal error: no species metadata found.");*/
+    let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+    let species_dict = stored_meta.species;
+    //let chrom_dict   = stored_meta.chroms;
 
     if intersect_only {
         // Modify each block to only contain the intersecting region
@@ -632,6 +797,7 @@ pub fn query_alignments(
 
                     let new_meta = AlignedSequence {
                         species_idx: meta.species_idx,
+                        chrom_idx: meta.chrom_idx,
                         start: overlap_start,
                         size: new_size,
                         strand: meta.strand,
@@ -654,7 +820,8 @@ pub fn query_alignments(
     );
     info!("total *query* region length: {}", end - start + 1);
     Ok((blocks, species_dict.clone()))
-}
+}*/
+
 
 pub fn query_snp_index(
     block: &MafBlock,
@@ -693,26 +860,6 @@ pub fn query_snp_index(
 }
 
 
-
-/*pub fn query_alignments_with_store(
-    store: &mut GenomicDataStore<MafBlock>,
-    chrom: &str,
-    start: u32,
-    end: u32,
-    intersect_only: bool,
-    block_cache: Option<&mut BlockCache>,
-) -> Result<Vec<MafBlock>, Box<dyn std::error::Error>> {
-    let raw_blocks: Vec<MafBlock> = store.get_overlapping(chrom, start, end)?.to_vec();
-
-    let blocks = if intersect_only {
-        trim_blocks_to_region(raw_blocks, start, end, block_cache)
-    } else {
-        raw_blocks
-    };
-
-    Ok(blocks);
-}
-*/
 
 pub fn calc_block_statistics(
     stats: &RegionStats,
@@ -809,7 +956,6 @@ pub fn print_alignments(blocks: Vec<MafBlock>, species_dict: &SpeciesDictionary,
         );
     }
 }
-
 
 // NOTE this seems to still have a bug -- it is
 // a bit of an underestimate
@@ -1070,6 +1216,7 @@ fn convert_maf_block_to_binary(
     block: &crate::io::AlignmentBlock,
     store: &mut GenomicDataStore<MafBlock>,
     species_dict: &mut SpeciesDictionary,
+    chrom_dict: &mut ChromDictionary,
     min_length: u64,
     compression_stats: &mut Option<&mut CompressionStats>,
 ) -> Result<(), Box<dyn Error>> {
@@ -1084,12 +1231,20 @@ fn convert_maf_block_to_binary(
     let mut sequences = Vec::new();
 
     for seq in &block.sequences {
-        let species = seq.src.split('.').next().unwrap_or("unknown").to_string();
+        /*let species = seq.src.split('.').next().unwrap_or("unknown").to_string();
+        let species_idx = species_dict.get_or_insert(species);*/
+
+        let mut parts = seq.src.splitn(2, '.');
+        let species = parts.next().unwrap_or("unknown").to_string();
+        let chrom   = parts.next().unwrap_or("").to_string();
+
         let species_idx = species_dict.get_or_insert(species);
+        let chrom_idx   = chrom_dict.get_or_insert(chrom);
 
         sequences.push((
             AlignedSequence {
                 species_idx,
+                chrom_idx,
                 start: seq.start as u32,
                 size: seq.size as u32,
                 strand: matches!(seq.strand, Strand::Reverse),
@@ -1167,6 +1322,7 @@ fn process_maf_file(
     input: &Path,
     store: &mut GenomicDataStore<MafBlock>,
     species_dict: &mut SpeciesDictionary,
+    chrom_dict: &mut ChromDictionary,
     min_length: u64,
     progress: Option<&ProgressBar>,
     compression_stats: &mut Option<&mut CompressionStats>,
@@ -1175,7 +1331,7 @@ fn process_maf_file(
     let _header = maf.read_header()?;
 
     while let Some(block) = maf.next_block()? {
-        convert_maf_block_to_binary(&block, store, species_dict, min_length, compression_stats)?;
+        convert_maf_block_to_binary(&block, store, species_dict, chrom_dict, min_length, compression_stats)?;
     }
 
     if let Some(pb) = progress {
@@ -1198,16 +1354,23 @@ pub fn convert_to_binary(
 
     // Create a mapping between species names and indices
     let mut species_dict = SpeciesDictionary::new();
+    let mut chrom_dict   = ChromDictionary::new();
 
     process_maf_file(
         input,
         &mut store,
         &mut species_dict,
+        &mut chrom_dict,
         min_length,
         None,
         &mut Some(&mut compression_stats),
     )?;
-    store.finalize_with_metadata(&species_dict)?;
+    //store.finalize_with_metadata(&species_dict)?;
+
+    store.finalize_with_metadata(&StoreMetadata {
+        species: species_dict,
+        chroms: chrom_dict,
+    })?;
 
     compression_stats.report();
     compression_stats.report();
@@ -1251,6 +1414,7 @@ pub fn convert_to_binary_glob(
     // Create a mapping between species names and indices
     // TODO this will be a problem if we make downstream stuff parallel.
     let mut species_dict = SpeciesDictionary::new();
+    let mut chrom_dict   = ChromDictionary::new();
 
     // Process each file
     for input_file in input_files {
@@ -1264,6 +1428,7 @@ pub fn convert_to_binary_glob(
             &input_file,
             &mut store,
             &mut species_dict,
+            &mut chrom_dict,
             min_length,
             Some(&progress),
             &mut Some(&mut compression_stats),
