@@ -1,0 +1,60 @@
+##maf version=1
+# Synthetic test MAF for validating maftk query edge cases.
+#
+# Reference: refsp.SUPER__22 (chromosome SUPER__22)
+# Species:   sp2.SUPER__22, sp3.SUPER__22
+#
+# Block layout (0-based reference positions on SUPER__22):
+#   B1:  100-110  (3 species) - normal block
+#   B2:  110-120  (3 species) - CONTIGUOUS with B1
+#   B3:  130-140  (3 species) - GAP [120-130] between B2 and B3
+#   B4:  140-150  (2 species, sp3 absent) - MISSING SPECIES; contiguous with B3 but excluded
+#   B5:  150-165  (3 species) - starts new group after B4 excluded; contiguous with B4
+#   B6:  165-175  (3 species) - CONTIGUOUS with B5
+#   B7:  200-230  (3 species) - GAP [175-200]; 30 bp block, split with --max-size 10
+#   B8:  300-310  (3 species) - deduplication test block
+#   B9:  310-320  (3 species) - CONTIGUOUS with B8; deduplication test
+
+a score=100
+s	refsp.SUPER__22	100	10	+	1000000	AAAAAAAAAA
+s	sp2.SUPER__22	200	10	+	1000000	CCCCCCCCCC
+s	sp3.SUPER__22	300	10	+	1000000	GGGGGGGGGG
+
+a score=100
+s	refsp.SUPER__22	110	10	+	1000000	TTTTTTTTTT
+s	sp2.SUPER__22	210	10	+	1000000	AAAAAAAAAA
+s	sp3.SUPER__22	310	10	+	1000000	CCCCCCCCCC
+
+a score=100
+s	refsp.SUPER__22	130	10	+	1000000	ACGTACGTAC
+s	sp2.SUPER__22	230	10	+	1000000	TGCATGCATG
+s	sp3.SUPER__22	330	10	+	1000000	GCTAGCTAGC
+
+a score=100
+s	refsp.SUPER__22	140	10	+	1000000	AACCGGTTAA
+s	sp2.SUPER__22	240	10	+	1000000	TTGGCCAATT
+
+a score=100
+s	refsp.SUPER__22	150	15	+	1000000	CCCCCCCCCCCCCCC
+s	sp2.SUPER__22	250	15	+	1000000	TTTTTTTTTTTTTTT
+s	sp3.SUPER__22	345	15	+	1000000	AAAAAAAAAAAAAAA
+
+a score=100
+s	refsp.SUPER__22	165	10	+	1000000	GGGGGGGGGG
+s	sp2.SUPER__22	265	10	+	1000000	CCCCCCCCCC
+s	sp3.SUPER__22	360	10	+	1000000	TTTTTTTTTT
+
+a score=100
+s	refsp.SUPER__22	200	30	+	1000000	ACGTACGTACGTACGTACGTACGTACGTAC
+s	sp2.SUPER__22	290	30	+	1000000	TGCATGCATGCATGCATGCATGCATGCATG
+s	sp3.SUPER__22	400	30	+	1000000	GCTAGCTAGCTAGCTAGCTAGCTAGCTAGC
+
+a score=100
+s	refsp.SUPER__22	300	10	+	1000000	AAACCCGGGT
+s	sp2.SUPER__22	500	10	+	1000000	TTTGGGCCCA
+s	sp3.SUPER__22	600	10	+	1000000	GGGCCCAAAT
+
+a score=100
+s	refsp.SUPER__22	310	10	+	1000000	TTTAAACCCG
+s	sp2.SUPER__22	510	10	+	1000000	GCCCAAATTT
+s	sp3.SUPER__22	610	10	+	1000000	CAAATTTGGG

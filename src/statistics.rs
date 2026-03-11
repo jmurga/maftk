@@ -384,6 +384,7 @@ mod tests {
             (
                 AlignedSequence {
                     species_idx: 0,
+                    chrom_idx: 0,
                     start: 0,
                     size: seq1.len() as u32,
                     strand: false,
@@ -394,6 +395,7 @@ mod tests {
             (
                 AlignedSequence {
                     species_idx: 1,
+                    chrom_idx: 0,
                     start: 0,
                     size: seq2.len() as u32,
                     strand: false,
