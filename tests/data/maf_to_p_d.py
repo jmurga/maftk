@@ -453,7 +453,7 @@ muscle_lookup = (
 
 muscle_lookup = dict(zip(muscle_lookup["geneid"], muscle_lookup["column_0"]))
 
-df_cds = pl.read_csv("canonical_cds.bed",separator="\t",schema={"chrom": pl.String, "start": pl.Int64, "end": pl.Int64, "geneid": pl.String})
+df_cds = pl.read_csv("canonical_cds.bed",separator="\t",schema={"chrom": pl.String, "start": pl.Int64, "end": pl.Int64, "geneid": pl.String}).with_columns(pl.col('chrom').replace(cm_to_chr))
 
 df_gff = (
     pb.scan_gff("/labstorage/jmurgamoreno/Homo_sapiens.GRCh38.115.chr.gff3.gz")
@@ -465,7 +465,7 @@ df_gff = (
     .select(pl.exclude('tag')).collect()
 )
 
-df_cds = df_cds.join(df_gff,on='geneid')
+df_cds = df_cds.join(df_gff,on='geneid').sort('chrom','start')
 
 with Parallel(n_jobs=200, backend="loky", verbose=5) as parallel:
     anc = parallel(
@@ -491,9 +491,9 @@ for i in anc:
 df_iqtree = pl.concat(df_iqtree_l)
 # df_iqtree = pl.read_parquet("test_genes_new_cleaned/chr1_ancestral_cds.parquet")
 # df_iqtree = df_iqtree.with_columns(pl.lit("chr1").alias("chrom"))
-df_iqtree = df_iqtree.with_columns(pl.col("chrom").str.replace(r"\.2$", ""))
-df_iqtree = df_iqtree.with_columns(pl.col("chrom").replace(cm_to_chr)).sort('chrom','coordinates')
-df_iqtree.write_parquet("test_by_geneid/ancestral_cds.parquet")
+# df_iqtree = df_iqtree.with_columns(pl.col("chrom").str.replace(r"\.2$", ""))
+# df_iqtree = df_iqtree.with_columns(pl.col("chrom").replace(cm_to_chr)).sort('chrom','coordinates')
+# df_iqtree.write_parquet("test_by_geneid/ancestral_cds.parquet")
 df_iqtree = pl.read_parquet("test_by_geneid/ancestral_cds.parquet")
 
 
