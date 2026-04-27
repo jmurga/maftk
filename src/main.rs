@@ -1,16 +1,9 @@
 // main.rs
 use clap::Parser;
-use hgindex::BinningIndex;
+use csv::ReaderBuilder;
+use hgindex::{BinningIndex, GenomicDataStore};
 use maftk::binary::{BlockCache, ChromDictionary, MafBlock, SpeciesDictionary, StoreMetadata};
 use maftk::binary::{
-<<<<<<< Updated upstream
-    calc_block_statistics, convert_to_binary, convert_to_binary_glob, print_alignments,
-    print_block_statistics, query_alignments,
-};
-use maftk::binary::{stats_command_range, stats_command_ranges};
-use maftk::io::{MafReader, OutputStream};
-use polars::io::csv::write::CsvWriter;
-=======
     Intersect, calc_block_statistics, convert_to_binary, convert_to_binary_glob, print_alignments,
     print_block_statistics, query_alignments_with_store, query_snp_index, stats_command_range,
     stats_command_ranges,
@@ -21,41 +14,22 @@ use maftk::polarize::{
     base_to_index, base_to_states, fit_substitution_model, fit_usfs_minor_count,
     parsimony_ancestral, posterior_ancestral_per_site,
 };
-
->>>>>>> Stashed changes
-use polars::io::SerWriter;
-use polars::io::csv::write::CsvWriter;
-use std::collections::{HashMap, HashSet};
-use std::fs::create_dir_all;
-<<<<<<< Updated upstream
-use std::fs::File;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use tracing::warn;
-=======
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
-use tracing::{info, warn};
-
-use csv::ReaderBuilder;
-
-use hgindex::GenomicDataStore;
-use std::time::Instant;
-
 use noodles_vcf as vcf;
 use noodles_vcf::variant::io::Write as VariantWriter;
+use polars::io::SerWriter;
+use polars::io::csv::write::CsvWriter;
+use smallvec::SmallVec;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions, create_dir_all};
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tracing::{info, warn};
 use vcf::variant::record::AlternateBases;
 use vcf::variant::record::info::field::Value;
 use vcf::variant::record::info::field::value::Array;
 
-use rand::Rng;
-use rand::rng;
-use smallvec::SmallVec;
-
 //################
->>>>>>> Stashed changes
-
 #[derive(Parser)]
 #[command(name = "maftools")]
 #[command(about = "Tools for working with Multiple Alignment Format (MAF) files")]
@@ -103,8 +77,21 @@ enum Commands {
     /// file per alignment) or print alignments.
     Query {
         /// Single genomic region in format chr:start-end (1-based coordinates)
-        #[arg(value_name = "chr17:7661779-7687538")]
-        region: String,
+        #[arg(
+            value_name = "chr17:7661779-7687538",
+            required_unless_present_any = ["regions"],
+            conflicts_with_all = ["regions"]
+        )]
+        region: Option<String>,
+
+        /// Input BED file for batch region queries
+        #[arg(
+            long,
+            value_name = "regions.bed",
+            required_unless_present_any = ["region"],
+            conflicts_with_all = ["region"]
+        )]
+        regions: Option<PathBuf>,
 
         /// Directory containing binary MAF files
         #[arg(short, long, default_value = "maf.mmdb")]
@@ -121,11 +108,6 @@ enum Commands {
 
         /// Only consider intersecting region only (i.e. inner join,
         /// rather than the default right outer join).
-<<<<<<< Updated upstream
-        #[arg(short, long)]
-        intersect_only: bool,
-
-=======
         #[arg(long, value_enum)]
         trimming: Option<Intersect>,
 
@@ -154,7 +136,6 @@ enum Commands {
         #[arg(long, requires = "output_dir", conflicts_with = "stats")]
         merge: bool,
 
->>>>>>> Stashed changes
         /// Output (if --output-dir set) or print statistics of alignments only
         /// (not actual alignments). Cannot be combined with --merge.
         #[arg(short, long, conflicts_with = "merge")]
@@ -214,9 +195,7 @@ enum Commands {
         #[arg(long)]
         dont_cache: bool,
     },
-<<<<<<< Updated upstream
 
-=======
     /// Polarize a VCF querying outgroup alleles from MAF file using est-sfs.
     ///
     /// A refactored version of est-sfs (https://doi.org/10.1534/genetics.118.301120) is used to obtain ancestral
@@ -247,7 +226,6 @@ enum Commands {
         #[arg(short, long, value_name = "output.tsv.gz")]
         output: Option<PathBuf>,*/
     },
->>>>>>> Stashed changes
     /// Debug an index file's structure
     DebugIndex {
         /// Path to index file
@@ -458,17 +436,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Query {
             region,
+            regions,
             data_dir,
             output_dir,
             no_color,
-<<<<<<< Updated upstream
-            intersect_only,
-            stats,
-            all_pairwise,
-        } => {
-            let (chromosome, start, end) = parse_range(&region)?;
-
-=======
             trimming,
             min_size,
             min_species,
@@ -477,82 +448,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             stats,
             all_pairwise,
         } => {
->>>>>>> Stashed changes
-            // Get the overlapping alignment blocks
-            let (blocks, species_dict) =
-                query_alignments(&data_dir, chromosome, start, end, intersect_only)?;
-
-<<<<<<< Updated upstream
-            if stats {
-                for (i, block) in blocks.iter().enumerate() {
-                    let focal_species = if all_pairwise {
-                        None
-                    } else {
-                        // the first sequence in the block is always the reference
-                        let idx = block.sequence_metadata[0].species_idx;
-                        Some(species_dict.get_species(idx).unwrap())
-                    };
-
-                    if let Some(stats) = block.calc_stats(Some(start), Some(end), None, None) {
-                        let mut df = calc_block_statistics(&stats, &species_dict, focal_species)?;
-                        if let Some(dir) = output_dir.as_ref() {
-                            create_dir_all(dir)?;
-                            let filepath = format!("block_{}.tsv.gz", i);
-                            let path = dir.join(&filepath);
-                            let writer = OutputStream::builder()
-                                .filepath(Some(path))
-                                .compression_level(None)
-                                .build();
-                            CsvWriter::new(writer.writer()?)
-                                .include_header(true)
-                                .with_separator(b'\t')
-                                .finish(&mut df)?;
-                        } else {
-                            print_block_statistics(&df, i);
-                        }
-                    } else {
-                        warn!("Block {} didn't have statistics", i);
-                    }
-                }
-            } else if let Some(dir) = output_dir {
-                create_dir_all(&dir)?;
-                for (i, block) in blocks.iter().enumerate() {
-                    let filepath = format!("block_{}.fa.gz", i);
-                    let path = dir.join(&filepath);
-                    block.write_fasta(Some(&path), &species_dict, chromosome)?;
-                }
-            } else {
-                // We print to screen rather than write to FASTA directory.
-                print_alignments(blocks, &species_dict, !no_color);
-=======
-            /*let species_dict: SpeciesDictionary = store
-            .metadata()
-            .expect("Invalid metadata.");*/
+            let mut store = GenomicDataStore::<MafBlock>::open(&data_dir, None)?;
             let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
             let species_dict: SpeciesDictionary = stored_meta.species;
             let chrom_dict: ChromDictionary = stored_meta.chroms;
 
-            let num_species = species_dict.len();
-
-            let mut species_names: Vec<String> = vec![String::new(); num_species];
-            for idx in 0..num_species {
-                species_names[idx] = species_dict
-                    .get_species(idx as u32)
-                    .unwrap_or("unknown")
-                    .to_owned();
-            }
-
             if let Some(region_str) = region {
                 // Handle single range case
                 let (chromosome, start, end) = parse_range(&region_str)?;
-                println!("{:?}", start);
-                /*let (blocks, species_dict) = if intersect_only{
-                    query_alignments(&data_dir, chromosome, start, end, intersect_only)?
-                } else if intersect{
-                    query_alignments_gapless(&data_dir, chromosome, start, end, intersect)?
-                } else{
-                    query_alignments(&data_dir, chromosome, start, end, intersect_only)?
-                };*/
 
                 let blocks = query_alignments_with_store(
                     &mut store,
@@ -1018,7 +921,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } // end else (BED merge)
                     }
                 }
->>>>>>> Stashed changes
             }
         }
         Commands::Stats {
@@ -1060,8 +962,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 panic!("Invalid options");
             }
         }
-<<<<<<< Updated upstream
-=======
         Commands::Polarize {
             data_dir,
             vcf,
@@ -1459,7 +1359,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let total_time = Instant::now();
                 //let nrandom = 10;
-                let seed: u64 = rng().random();
+                let seed: u64 = rand::random::<u64>();
                 let fit = fit_substitution_model(
                     variant_configs.clone(),
                     n_outgroup,
@@ -1689,7 +1589,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 info!("Time to polarize variants: {:?}", query_time);
             }
         }
->>>>>>> Stashed changes
         Commands::DebugIndex { path } => {
             let _index = BinningIndex::open(&path)?;
             todo!()
@@ -1727,8 +1626,6 @@ fn parse_range(range: &str) -> Result<(&str, u32, u32), Box<dyn std::error::Erro
 
     Ok((seqname, start, end))
 }
-<<<<<<< Updated upstream
-=======
 
 //fn parse_outgroups_ordered(s: &str) -> (Vec<String>, HashSet<String>) {
 fn parse_outgroups_ordered(s: &str) -> Vec<String> {
@@ -1774,4 +1671,3 @@ fn coord_vector_from_alignment(seq: &str, start: u32, size: u32) -> Vec<i32> {
 
     out
 }
->>>>>>> Stashed changes

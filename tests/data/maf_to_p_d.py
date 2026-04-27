@@ -23,103 +23,179 @@ from collections import OrderedDict, defaultdict
 
 import numpy as np
 import polars as pl
+import polars_bio as pb
 import pysam
 from Bio import SeqIO
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
 from ete3 import Tree
 from joblib import Parallel, delayed
-from pybedtools import BedTool
+
+# from pybedtools import BedTool
 from tqdm import tqdm
 
 chr_to_cm = {
-    "chr1":"CM000663",
-    "chr2":"CM000664",
-    "chr3":"CM000665",
-    "chr4":"CM000666",
-    "chr5":"CM000667",
-    "chr6":"CM000668",
-    "chr7":"CM000669",
-    "chr8":"CM000670",
-    "chr9":"CM000671",
-    "chr10":"CM000672",
-    "chr11":"CM000673",
-    "chr12":"CM000674",
-    "chr13":"CM000675",
-    "chr14":"CM000676",
-    "chr15":"CM000677",
-    "chr16":"CM000678",
-    "chr17":"CM000679",
-    "chr18":"CM000680",
-    "chr19":"CM000681",
-    "chr20":"CM000682",
-    "chr21":"CM000683",
-    "chr22":"CM000684",
-    "chrX":"CM000685",
-    "chrY":"CM000686",
+    "chr1": "CM000663",
+    "chr2": "CM000664",
+    "chr3": "CM000665",
+    "chr4": "CM000666",
+    "chr5": "CM000667",
+    "chr6": "CM000668",
+    "chr7": "CM000669",
+    "chr8": "CM000670",
+    "chr9": "CM000671",
+    "chr10": "CM000672",
+    "chr11": "CM000673",
+    "chr12": "CM000674",
+    "chr13": "CM000675",
+    "chr14": "CM000676",
+    "chr15": "CM000677",
+    "chr16": "CM000678",
+    "chr17": "CM000679",
+    "chr18": "CM000680",
+    "chr19": "CM000681",
+    "chr20": "CM000682",
+    "chr21": "CM000683",
+    "chr22": "CM000684",
+    "chrX": "CM000685",
+    "chrY": "CM000686",
 }
 
 cm_to_chr = {
-    "CM000663":"chr1",
-    "CM000664":"chr2",
-    "CM000665":"chr3",
-    "CM000666":"chr4",
-    "CM000667":"chr5",
-    "CM000668":"chr6",
-    "CM000669":"chr7",
-    "CM000670":"chr8",
-    "CM000671":"chr9",
-    "CM000672":"chr10",
-    "CM000673":"chr11",
-    "CM000674":"chr12",
-    "CM000675":"chr13",
-    "CM000676":"chr14",
-    "CM000677":"chr15",
-    "CM000678":"chr16",
-    "CM000679":"chr17",
-    "CM000680":"chr18",
-    "CM000681":"chr19",
-    "CM000682":"chr20",
-    "CM000683":"chr21",
-    "CM000684":"chr22",
-    "CM000685":"chrX",
-    "CM000686":"chrY",
+    "CM000663": "chr1",
+    "CM000664": "chr2",
+    "CM000665": "chr3",
+    "CM000666": "chr4",
+    "CM000667": "chr5",
+    "CM000668": "chr6",
+    "CM000669": "chr7",
+    "CM000670": "chr8",
+    "CM000671": "chr9",
+    "CM000672": "chr10",
+    "CM000673": "chr11",
+    "CM000674": "chr12",
+    "CM000675": "chr13",
+    "CM000676": "chr14",
+    "CM000677": "chr15",
+    "CM000678": "chr16",
+    "CM000679": "chr17",
+    "CM000680": "chr18",
+    "CM000681": "chr19",
+    "CM000682": "chr20",
+    "CM000683": "chr21",
+    "CM000684": "chr22",
+    "CM000685": "chrX",
+    "CM000686": "chrY",
 }
+
+
+# def run_alignment(
+#     input_file,
+#     macse_path=shutil.which("macse"),
+#     # muscle_path=shutil.which("muscle"),
+#     # mafft_path=shutil.which("mafft"),
+#     nthreads=1,
+# ):
+#     output_file = input_file.replace(".fa.gz", ".fa")
+#     input_rev = input_file.replace(".fa.gz", ".fa.gz")
+
+#     fa = pysam.FastaFile(input_file)
+
+#     for r in fa.references:
+#         if "Homosapiens" in r:
+#             ref = r
+
+#     fasta_records = []
+#     # Define standard stop codons
+#     STOP_CODONS = ["TAA", "TAG", "TGA"]
+
+#     fasta_records = []
+#     seq_str = str(fa[ref])
+#     seq_upper = seq_str.upper()
+
+#     no_start = not seq_upper.startswith("ATG")
+#     has_stop = any(stop in seq_upper for stop in STOP_CODONS)
+
+#     if no_start or has_stop:
+#         # Reverse complement all records if the reference meets the criteria
+#         for r in fa.references:
+#             seq = Seq(fa[r]).reverse_complement()
+#             fasta_records.append(SeqRecord(seq, id=r, description=""))
+
+#         with open(input_rev, "w") as f:
+#             SeqIO.write(fasta_records, f, "fasta-2line")
+#     else:
+#         # Sequence is already in the correct orientation
+#         subprocess.run(
+#             f"{shutil.which('bgzip')} -d {input_file}",
+#             shell=True,
+#             capture_output=True,
+#             text=True,
+#         )
+
+#     cmd_align = f"{macse_path} -Xms8g -Xmx8g  -prog alignSequences -seq {input_rev} -out_NT {output_file}"
+
+#     macse_output = subprocess.run(cmd_align, shell=True, capture_output=True, text=True)
+#     return output_file
+
 
 def run_alignment(
     input_file,
     macse_path=shutil.which("macse"),
-    # muscle_path=shutil.which("muscle"),
-    # mafft_path=shutil.which("mafft"),
+    reference="Homosapiens",
     nthreads=1,
 ):
-    output_file = input_file.replace(".fa", ".afa")
-    input_rev = input_file.replace(".fa", ".fa")
+    base_name = os.path.basename(input_file).replace(".fa.gz", "")
+
+    output_dir = os.path.join(os.path.dirname(input_file), "cleaned")
+    os.makedirs(output_dir, exist_ok=True)
+
+    output_file = os.path.join(output_dir, f"{base_name}.fa")
+    input_ready = os.path.join(output_dir, f"{base_name}_temp.fa")
 
     fa = pysam.FastaFile(input_file)
+    ref = next((r for r in fa.references if reference in r), None)
 
-    for r in fa.references:
-        if 'Homosapiens' in r:
-            ref = r
+    if not ref:
+        return None
 
-    fasta_records = []
-    if fa[r][:3] != 'ATG':
-        for r in fa.references:
-            seq = Seq(fa[r]).reverse_complement()
-            fasta_records.append(SeqRecord(seq, id=r, description=""))
+    REV_STOP_CODONS = ["TTA", "CTA", "TCA"]
+    STOP_CODONS = ["TAA", "TAG", "TGA"]
 
-        with open(input_rev, "w") as f:
-            SeqIO.write(fasta_records, f, "fasta-2line")
+    seq_start = str(fa[ref][:3]).upper()
+    seq_end = str(fa[ref][-3:]).upper()
+
+    if seq_start == "ATG" and seq_end in STOP_CODONS:
+        do_reverse = False
+    elif seq_start in REV_STOP_CODONS and seq_end == "CAT":
+        do_reverse = True
     else:
-        subprocess.run(f"{shutil.which('bgzip')} -d {input_file}", shell=True, capture_output=True, text=True
-        )
+        # Neither a start nor a reverse stop codon found at the beginning
+        return None
 
+    # Write the records to a temporary unzipped file for MACSE
+    fasta_records = []
+    for r in fa.references:
+        seq = Seq(fa[r])
+        if do_reverse:
+            seq = seq.reverse_complement()
+        fasta_records.append(SeqRecord(seq, id=r, description=""))
 
-    cmd_align = f"{macse_path} -Xms8g -Xmx8g  -prog alignSequences -seq {input_rev} -out_NT {output_file}"
- 
-    macse_output = subprocess.run(
-        cmd_align, shell=True, capture_output=True, text=True
-    )    
+    with open(input_ready, "w") as f:
+        SeqIO.write(fasta_records, f, "fasta-2line")
+
+    # Run MACSE
+    jvm_flags = f"-Xms8g -Xmx8g -XX:ActiveProcessorCount={nthreads} -XX:ParallelGCThreads={nthreads}"
+    # jvm_flags = f"-Xms8g -Xmx8g"
+    cmd_align = f"{macse_path} {jvm_flags} -prog alignSequences -seq {input_ready} -out_NT {output_file}"
+    subprocess.run(cmd_align, shell=True, capture_output=True, text=True)
+
+    if os.path.exists(input_ready):
+        os.remove(input_ready)
+        temp_aa_file = input_ready.replace(".fa", "_AA.fa")
+        if os.path.exists(temp_aa_file):
+            os.remove(temp_aa_file)
+
     return output_file
 
 
@@ -248,6 +324,7 @@ def run_iqtree_anc(
     threshold=0.5,
     tree=None,
     iqtree_path=shutil.which("iqtree"),
+    by_block=False,
 ):
     # write_fa(species_seqs, input_file)
 
@@ -325,11 +402,11 @@ def run_iqtree_anc(
                     out_c = []
 
                     for c in coordinates:
-                        out_c.append(list(range(c[0],c[1])))
+                        out_c.append(list(range(c[0], c[1])))
                     coordinates_range = np.concatenate(out_c).flatten()
 
-                    if strand == '-':
-                        coordinates_range = np.flip(coordinates_range)
+                    # if strand == "-":
+                    #     coordinates_range = np.flip(coordinates_range)
 
                 if "-" in fa[s]:
                     coordinates_range = maf_gap_coordinates(fa[s], coordinates_range)
@@ -378,28 +455,22 @@ def run_iqtree_anc(
                 continue
             df_focal = df_focal.with_columns(pl.Series(list(d_aa[sp])).alias(sp))
 
+        if geneid != None:
+            df_focal = df_focal.with_columns(pl.lit(geneid).alias("geneid"))
 
-        if geneid!=None:
-            df_focal = df_focal.with_columns(pl.lit(geneid).alias('geneid'))
-        
-        if df_focal['strand'].unique().item() == '-':
-            comp = {
-                "A": "T",
-                "T": "A",
-                "C": "G",
-                "G": "C",
-                "N":"N",
-                "-":"-"
-            }
-            exclude_cols = [
-                "chrom",
-                "coordinates",
-                "p",
-                "strand",
-                "d",
-            ]
+        # if df_focal["strand"].unique().item() == "-":
+        #     comp = {"A": "T", "T": "A", "C": "G", "G": "C", "N": "N", "-": "-"}
+        #     exclude_cols = [
+        #         "chrom",
+        #         "coordinates",
+        #         "p",
+        #         "strand",
+        #         "d",
+        #     ]
 
-            df_focal = df_focal.reverse().with_columns(pl.exclude(exclude_cols).replace(comp))
+        #     df_focal = df_focal.reverse().with_columns(
+        #         pl.exclude(exclude_cols).replace(comp)
+        #     )
 
         for f in [
             ".ckp.gz",
@@ -415,7 +486,6 @@ def run_iqtree_anc(
                 os.remove(f"{input_file}{f}")
             except:
                 continue
-        
 
         return df_focal
     except:
@@ -430,52 +500,64 @@ def make_intervals(df):
 
 ######## Iqtree by genes to test phylop approach
 # Align with MACSE
-fa = glob.glob("test_by_geneid/*fa")
+
+fa = glob.glob("test_genes/*fa.gz")
 df = pl.DataFrame(fa).rename({"column_0": "path"})
 
-out_muscle = Parallel(n_jobs=100, verbose=5)(delayed(run_alignment)(i) for i in df["path"])
-
-out_muscle = glob.glob("test_by_geneid/*afa")
-# Run IQtree
-df_muscle = pl.DataFrame(out_muscle).with_columns(
-    pl.col("column_0")
-      .str.extract(r"(ENSG\d+)")
-      .alias("geneid")
+out_muscle = Parallel(n_jobs=100, verbose=5)(
+    delayed(run_alignment)(i) for i in df.head(1000)["path"]
 )
 
+# out_muscle = glob.glob("test_by_geneid/*afa")
+out_muscle = glob.glob("test_genes/cleaned/*fa")
+out_muscle = glob.glob("test_genes/*fa.gz")
+# Run IQtree
+df_muscle = pl.DataFrame(out_muscle).with_columns(
+    pl.col("column_0").str.extract(r"(ENSG\d+)").alias("geneid")
+)
 
 muscle_lookup = (
-    df_muscle
-    .group_by("geneid")
+    df_muscle.group_by("geneid")
     .agg(pl.col("column_0").first())
     .to_dict(as_series=False)
 )
 
 muscle_lookup = dict(zip(muscle_lookup["geneid"], muscle_lookup["column_0"]))
 
-df_cds = pl.read_csv("canonical_cds.bed",separator="\t",schema={"chrom": pl.String, "start": pl.Int64, "end": pl.Int64, "geneid": pl.String}).with_columns(pl.col('chrom').replace(cm_to_chr))
+df_cds = pl.read_csv(
+    "canonical_cds.bed",
+    separator="\t",
+    schema={
+        "chrom": pl.String,
+        "start": pl.Int64,
+        "end": pl.Int64,
+        "geneid": pl.String,
+    },
+    has_header=False,
+).with_columns(pl.col("chrom").replace(cm_to_chr))
 
 df_gff = (
     pb.scan_gff("/labstorage/jmurgamoreno/Homo_sapiens.GRCh38.115.chr.gff3.gz")
     .filter(pl.col("type") == "mRNA")
-    .select(['Parent','strand','tag'])
-    .filter(pl.col('tag').str.contains('canonical'))
-    .with_columns(pl.col('Parent').str.replace('gene:',''))
-    .rename({'Parent':'geneid'})
-    .select(pl.exclude('tag')).collect()
+    .select(["Parent", "strand", "tag"])
+    .filter(pl.col("tag").str.contains("canonical"))
+    .with_columns(pl.col("Parent").str.replace("gene:", ""))
+    .rename({"Parent": "geneid"})
+    .select(pl.exclude("tag"))
+    .collect()
 )
 
-df_cds = df_cds.join(df_gff,on='geneid').sort('chrom','start')
+df_cds = df_cds.join(df_gff, on="geneid").sort("chrom", "start")
 
-with Parallel(n_jobs=200, backend="loky", verbose=5) as parallel:
+with Parallel(n_jobs=150, backend="loky", verbose=5) as parallel:
     anc = parallel(
         delayed(run_iqtree_anc)(
             muscle_lookup[k[0]],
             geneid=k[0],
-            coordinates=np.column_stack([v['start'], v['end']]),
-            strand=v['strand'].unique().item(),
+            coordinates=np.column_stack([v["start"], v["end"]]),
+            strand=v["strand"].unique().item(),
         )
-        for k, v in df_cds.group_by('geneid')
+        for k, v in df_cds.group_by("geneid")
         if k[0] in muscle_lookup
     )
 
@@ -488,18 +570,48 @@ for i in anc:
     else:
         df_iqtree_l.append(i)
 
-df_iqtree = pl.concat(df_iqtree_l)
+# df_iqtree = pl.concat(df_iqtree_l).with_columns(pl.col("chrom").str.split(".").list.first().alias("chrom").replace(cm_to_chr))
+custom_order = {"X": 23, "Y": 24, "M": 25, "MT": 25}
+
+df_iqtree = (
+    pl.concat(df_iqtree_l)
+    .with_columns(
+        # Clean the chrom name
+        pl.col("chrom")
+        .str.split(".")
+        .list.first()
+        .alias("chrom")
+    )
+    .with_columns(
+        # Map cleaned names to chr1, chr2, etc.
+        pl.col("chrom")
+        .replace(cm_to_chr)
+        .alias("chrom")
+    )
+    .with_columns(
+        # Create a temporary numeric column for sorting
+        # This removes "chr", handles X/Y via the dict, and casts to integer
+        pl.col("chrom")
+        .str.replace("chr", "")
+        .replace(custom_order)
+        .cast(pl.Int32)
+        .alias("chrom_num")
+    )
+    .sort("chrom_num", "coordinates")
+    .drop("chrom_num")
+)
+
 # df_iqtree = pl.read_parquet("test_genes_new_cleaned/chr1_ancestral_cds.parquet")
 # df_iqtree = df_iqtree.with_columns(pl.lit("chr1").alias("chrom"))
 # df_iqtree = df_iqtree.with_columns(pl.col("chrom").str.replace(r"\.2$", ""))
 # df_iqtree = df_iqtree.with_columns(pl.col("chrom").replace(cm_to_chr)).sort('chrom','coordinates')
-# df_iqtree.write_parquet("test_by_geneid/ancestral_cds.parquet")
-df_iqtree = pl.read_parquet("test_by_geneid/ancestral_cds.parquet")
+# df_iqtree.write_parquet("test_gene/ancestral_cds.parquet")
+# df_iqtree = pl.read_parquet("test_gene/ancestral_cds.parquet")
 
 
 pb.set_option(pb.POLARS_BIO_COORDINATE_SYSTEM_ZERO_BASED, True)
 
-# Polymorphis and divergence 
+# Polymorphis and divergence
 
 # Should be 1 based [coordinates,1]
 # 1-based from VCF to based [coordinates-1, coordinates)
@@ -508,6 +620,7 @@ df_pol = pl.read_parquet(
 ).with_columns(pl.col("coordinates") - 1)
 
 # df_pol_chr = df_pol.filter(pl.col("chrom") == "chr1")
+# Cannot join df_iqtree negative strand
 df_pol_chr = df_pol.join(df_iqtree, on=["chrom", "coordinates"])
 
 df_pol_chr = df_pol_chr.filter(
@@ -527,30 +640,31 @@ df_pol_chr = df_pol_chr.filter(
 df_pol_chr = make_intervals(df_pol_chr)
 df_d = make_intervals(df_iqtree.filter(pl.col("d") == True))
 
-df_phylop = pl.read_parquet("hsap_phylop.parquet")
-df_cds_all = pl.read_csv("canonical_cds.bed",separator="\t",schema={"chrom": pl.String, "start": pl.Int64, "end": pl.Int64, "geneid": pl.String}).with_columns(pl.col('chrom').replace(cm_to_chr))
+species_cols = ["Gorillagorilla", "Macacamulatta", "Pantroglodytes", "Pongopygmaeus"]
 
-syn_nsyn_cutoff_up = pb.overlap(df_phylop,df_cds_all, suffixes=("", "_2")).select('phylop').collect().quantile(0.6).item()
+df_d = df_d.filter(
+    (pl.col("aa") != pl.col("nt"))
+    & pl.all_horizontal(pl.col(species_cols) == pl.col("aa"))
+)
+df_pol_chr = df_pol_chr.filter(
+    pl.all_horizontal(pl.col(species_cols) == pl.col("ref"))
+    | pl.all_horizontal(pl.col(species_cols) == pl.col("alt"))
+)
 
 
-# df_phylop = pl.read_csv(
-#     "phylop/241-mammalian-2020v2.chr1.bedgraph.gz",
-#     has_header=False,
-#     separator="\t",
-#     schema={
-#         "chrom": pl.String,
-#         "start": pl.Int64,
-#         "end": pl.Int64,
-#         "phylop": pl.Float64,
-#     },
-# )
+df_phylop = pl.read_parquet("hsap_phylop_support_250.parquet")
+# df_cds_all = pl.read_csv("canonical_cds.bed",separator="\t",schema={"chrom": pl.String, "start": pl.Int64, "end": pl.Int64, "geneid": pl.String}).with_columns(pl.col('chrom').replace(cm_to_chr))
+
+
+# syn_nsyn_cutoff_up = pb.overlap(df_phylop,df_cds_all, suffixes=("", "_2")).select('phylop').collect().quantile(0.3).item()
+# syn_nsyn_cutoff_up = pb.overlap(df_phylop,df_pol_chr, suffixes=("", "_2")).select('phylop').collect().quantile(0.5).item()
+
 
 df_d_phylop = (
-    pb.overlap(df_d,df_phylop, suffixes=("", "_2"))
+    pb.overlap(df_d, df_phylop, suffixes=("", "_2"))
     .select("chrom", "start", "end", "strand", "phylop_2")
     .collect()
 )
-
 
 df_d_phylop = df_d_phylop.rename({"phylop_2": "phylop"})
 
@@ -646,22 +760,21 @@ def generate_mk_table(tmp, tmpb):
             ]
         )
         # Remove the redundant right-side ID column
-        .drop("geneid_right")
-        .sort("geneid")
+        .drop("geneid_right").sort("geneid")
     )
     return df_mk.select("geneid", "pn", "daf_pn", "ps", "daf_ps", "dn", "ds")
 
+
 tmp = (
     pb.overlap(df_pol_chr_phylop, df_cds, suffixes=("", "_2"))
-    .collect()
-)
-tmpb = (
-    pb.overlap(df_d_phylop, df_cds, suffixes=("", "_2"))
+    # pb.overlap(df_pol_chr_phylop.filter((pl.col('daf_iqtree') >= 0.05) & (pl.col('daf_iqtree') >= 0.95)), df_cds, suffixes=("", "_2"))
     .collect()
 )
 
+tmpb = pb.overlap(df_d_phylop, df_cds, suffixes=("", "_2")).collect()
+
 # syn_nsyn_cutoff_low = tmp.select("phylop").quantile(0.1).item()
-# syn_nsyn_cutoff_up = tmp.select("phylop").quantile(0.6).item()
+syn_nsyn_cutoff_up = tmp.select("phylop").quantile(0.6).item()
 
 
 tmp = tmp.with_columns(
@@ -681,7 +794,9 @@ tmpb = tmpb.with_columns(
 
 
 df_mk = generate_mk_table(tmp, tmpb)
+
 print(df_mk.sum())
+
 df_mk.write_csv(
-    "/home/jmurgamoreno/tgp_phylop_chr1.txt", separator="\t", include_header=False
+    "/home/jmurgamoreno/tgp_phylop_06.txt", separator="\t", include_header=False
 )

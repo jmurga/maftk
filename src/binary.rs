@@ -64,6 +64,26 @@ impl SpeciesDictionary {
     pub fn get_species(&self, idx: u32) -> Option<&str> {
         self.index_to_species.get(idx as usize).map(|s| s.as_str())
     }
+
+    pub fn get_index(&self, name: &str) -> Option<u32> {
+        self.species_to_index.get(name).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.index_to_species.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index_to_species.is_empty()
+    }
+}
+
+pub type ChromDictionary = SpeciesDictionary;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoreMetadata {
+    pub species: SpeciesDictionary,
+    pub chroms: ChromDictionary,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,6 +117,7 @@ impl CompressedText {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AlignedSequence {
     pub species_idx: u32, // Index into species dictionary
+    pub chrom_idx: u32,   // Index into chromosome dictionary
     pub start: u32,       // Start position in source sequence
     pub size: u32,        // Size of aligning region
     pub strand: bool,     // false for forward (+), true for reverse (-)
@@ -532,8 +553,8 @@ impl MafBlock {
 pub struct BlockCache {
     // Cache key could be (chrom, block_start, block_end)
     cache: LruCache<(u32, u32), Vec<String>>,
-    hits: usize,
-    misses: usize,
+    pub hits: usize,
+    pub misses: usize,
     total_time_saved: std::time::Duration,
 }
 
@@ -589,10 +610,6 @@ impl BlockCache {
         self.cache.clear();
     }
 }
-
-<<<<<<< Updated upstream
-pub fn query_alignments(
-=======
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug,clap::ValueEnum)]
 pub enum Intersect {
@@ -847,6 +864,26 @@ pub fn query_alignments_with_store(
     Ok(blocks)
 }
 
+pub fn query_snp_index(
+    block: &MafBlock,
+    cache: &mut BlockCache,
+    pos: u32,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let sequences = cache.get_or_insert(block)?;
+    let ref_seq = &sequences[0];
+    let ref_meta = &block.sequence_metadata[0];
+    let mut genomic_pos = ref_meta.start;
+    for (col_idx, ch) in ref_seq.chars().enumerate() {
+        if ch != '-' {
+            if genomic_pos == pos {
+                return Ok(col_idx);
+            }
+            genomic_pos += 1;
+        }
+    }
+    Err(format!("Position {} not found in block {}:{}-{}", pos, ref_meta.start, ref_meta.start, ref_meta.start + ref_meta.size).into())
+}
+
 
 /*fn trim_blocks_to_region(
     blocks: &[MafBlock],
@@ -940,8 +977,7 @@ pub fn query_alignments_with_store(
     Ok((blocks, species_dict.clone()))
 }
 */
-/*pub fn query_alignments(
->>>>>>> Stashed changes
+/*pub fn query_alignments_dead(
     data_dir: &Path,
     chrom: &str,
     start: u32,
@@ -1019,6 +1055,7 @@ pub fn query_alignments_with_store(
     info!("total *query* region length: {}", end - start + 1);
     Ok((blocks, species_dict.clone()))
 }
+*/
 
 pub fn calc_block_statistics(
     stats: &RegionStats,
@@ -1185,9 +1222,8 @@ pub fn stats_command_range(
 
     // Open store and get species dictionary
     let mut store = GenomicDataStore::<MafBlock>::open(data_dir, None)?;
-    let species_dict = store
-        .metadata::<SpeciesDictionary>()
-        .expect("Invaild metadata.");
+    let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+    let species_dict = stored_meta.species;
 
     // Convert species names to indices
     let species_indices: HashSet<u32> = species
@@ -1262,9 +1298,8 @@ pub fn stats_command_ranges(
     // Open store and get species dictionary
     let start_time = Instant::now();
     let mut store = GenomicDataStore::<MafBlock>::open(data_dir, None)?;
-    let species_dict = store
-        .metadata::<SpeciesDictionary>()
-        .expect("Invaild metadata.");
+    let stored_meta: StoreMetadata = store.metadata().expect("Invalid metadata.");
+    let species_dict = stored_meta.species;
     info!("Index and metadata loaded {:?}", start_time.elapsed());
 
     // Convert species names to indices
@@ -1376,6 +1411,7 @@ fn convert_maf_block_to_binary(
     block: &crate::io::AlignmentBlock,
     store: &mut GenomicDataStore<MafBlock>,
     species_dict: &mut SpeciesDictionary,
+    chrom_dict: &mut ChromDictionary,
     min_length: u64,
     compression_stats: &mut Option<&mut CompressionStats>,
 ) -> Result<(), Box<dyn Error>> {
@@ -1391,11 +1427,14 @@ fn convert_maf_block_to_binary(
 
     for seq in &block.sequences {
         let species = seq.src.split('.').next().unwrap_or("unknown").to_string();
+        let chrom = seq.src.splitn(2, '.').nth(1).unwrap_or("unknown").to_string();
         let species_idx = species_dict.get_or_insert(species);
+        let chrom_idx = chrom_dict.get_or_insert(chrom);
 
         sequences.push((
             AlignedSequence {
                 species_idx,
+                chrom_idx,
                 start: seq.start as u32,
                 size: seq.size as u32,
                 strand: matches!(seq.strand, Strand::Reverse),
@@ -1473,6 +1512,7 @@ fn process_maf_file(
     input: &Path,
     store: &mut GenomicDataStore<MafBlock>,
     species_dict: &mut SpeciesDictionary,
+    chrom_dict: &mut ChromDictionary,
     min_length: u64,
     progress: Option<&ProgressBar>,
     compression_stats: &mut Option<&mut CompressionStats>,
@@ -1481,7 +1521,7 @@ fn process_maf_file(
     let _header = maf.read_header()?;
 
     while let Some(block) = maf.next_block()? {
-        convert_maf_block_to_binary(&block, store, species_dict, min_length, compression_stats)?;
+        convert_maf_block_to_binary(&block, store, species_dict, chrom_dict, min_length, compression_stats)?;
     }
 
     if let Some(pb) = progress {
@@ -1504,16 +1544,18 @@ pub fn convert_to_binary(
 
     // Create a mapping between species names and indices
     let mut species_dict = SpeciesDictionary::new();
+    let mut chrom_dict = ChromDictionary::new();
 
     process_maf_file(
         input,
         &mut store,
         &mut species_dict,
+        &mut chrom_dict,
         min_length,
         None,
         &mut Some(&mut compression_stats),
     )?;
-    store.finalize_with_metadata(&species_dict)?;
+    store.finalize_with_metadata(&StoreMetadata { species: species_dict, chroms: chrom_dict })?;
 
     compression_stats.report();
     compression_stats.report();
@@ -1557,6 +1599,7 @@ pub fn convert_to_binary_glob(
     // Create a mapping between species names and indices
     // TODO this will be a problem if we make downstream stuff parallel.
     let mut species_dict = SpeciesDictionary::new();
+    let mut chrom_dict = ChromDictionary::new();
 
     // Process each file
     for input_file in input_files {
@@ -1570,6 +1613,7 @@ pub fn convert_to_binary_glob(
             &input_file,
             &mut store,
             &mut species_dict,
+            &mut chrom_dict,
             min_length,
             Some(&progress),
             &mut Some(&mut compression_stats),
@@ -1578,7 +1622,7 @@ pub fn convert_to_binary_glob(
 
     // Finalize and cleanup
     progress.finish_with_message("Processing complete");
-    store.finalize_with_metadata(&species_dict)?;
+    store.finalize_with_metadata(&StoreMetadata { species: species_dict, chroms: chrom_dict })?;
 
     info!("Total elapsed {:?}", total_time.elapsed());
     Ok(())
